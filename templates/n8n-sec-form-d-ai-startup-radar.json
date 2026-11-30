@@ -1,0 +1,562 @@
+{
+  "name": "Monitor Newly Funded Startups (SEC Form D -> Enrich Websites & Tech Stack -> AI Gmail Drafts + Slack)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Automated SEC Form D Newly Funded Startup Radar & AI Outreach\n\n### What this workflow does\nMonitors official **SEC EDGAR Form D** private funding filings every weekday morning, automatically strips out **70%+ hedge funds, VC/PE feeder funds, SPVs, commercial banks, mining shells, M&A swaps, and multi-tranche CIK duplicates**, verifies live startup websites + summaries, enriches contacts & 65+ tech stack fingerprints, and routes leads by funding size:\n\n- **High-Priority Funded Startups (Verified Domain + Clean Email)** -> OpenAI writes a grounded 3-sentence congrats email referencing the exact SEC Form D amount and detected tech stack -> saves a **Gmail Draft** (human-in-the-loop) + alerts **Slack** + logs to **Google Sheets (`Funded Startups`)**.\n- **WAF-Blocked / Missing Email (`needsBrowserFallback`)** -> queued into **`Claygent Fallback Queue`** (saves ~89% of Claygent credits).\n- **Stealth Startups (No Website Yet)** -> logged cleanly to **`Stealth Form D Watchlist`** for follow-up.\n- **API Errors** -> any Apify failure routes to **`Alert Ops on API Error (Slack)`**.\n\n### Quick Setup (2 Minutes)\n1. Create ONE **HTTP Header Auth** credential (`Name: Authorization`, `Value: Bearer <YOUR_APIFY_API_TOKEN>`) using your free `$5/mo` Apify account and assign it to both Apify HTTP nodes.\n2. Connect **OpenAI**, **Gmail**, **Slack**, and **Google Sheets** credentials, and replace `<YOUR_GOOGLE_SHEET_ID>` / `<YOUR_SLACK_CHANNEL_ID>` placeholders.\n3. Edit **Configure Funding ICP & Offer** to set your minimum round size (`minSoldUsd`), target US states, and outreach pitch.",
+        "height": 760,
+        "width": 500,
+        "color": 4
+      },
+      "id": "sticky-formd-overview",
+      "name": "Sticky Note — Setup & Architecture",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-480, -40]
+    },
+    {
+      "parameters": {
+        "content": "## 1. Schedule & Funding ICP\n\nRuns Mon–Fri at 8:00 AM. Customize minimum closed funding (`$1M+`), US states, and your outreach offer in ONE Set node.",
+        "height": 340,
+        "width": 480,
+        "color": 7
+      },
+      "id": "sticky-formd-z1",
+      "name": "Sticky Note — Schedule & ICP",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [60, 140]
+    },
+    {
+      "parameters": {
+        "content": "## 2. SEC Form D Discovery & Pre-Claygent Enrichment\n\nStrips hedge funds, SPVs, banks, mining shells & same-day CIK duplicates (`$0` on repeats via cross-run dedup). Separates live-domain startups from stealth startups before batch-enriching tech stack & clean role emails.",
+        "height": 540,
+        "width": 1120,
+        "color": 5
+      },
+      "id": "sticky-formd-z2",
+      "name": "Sticky Note — Discovery & Enrichment",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [580, 60]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Tiered Routing, OpenAI Drafts & Human-in-the-Loop Dispatch\n\nDrafts personalized Gmail outreach for verified funded startups, alerts sales in Slack, queues WAF-blocked sites for Claygent, and archives every filing to Google Sheets.",
+        "height": 780,
+        "width": 1080,
+        "color": 3
+      },
+      "id": "sticky-formd-z3",
+      "name": "Sticky Note — Routing & Outreach",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1740, -60]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "formd-trigger",
+      "name": "Weekday 8:00AM Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [120, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f-min-sold",
+              "name": "minSoldUsd",
+              "value": 1000000,
+              "type": "number"
+            },
+            {
+              "id": "f-priority-usd",
+              "name": "priorityRoundUsd",
+              "value": 3000000,
+              "type": "number"
+            },
+            {
+              "id": "f-states",
+              "name": "targetStates",
+              "value": "={{ ['CA', 'NY', 'TX', 'MA', 'WA', 'FL'] }}",
+              "type": "array"
+            },
+            {
+              "id": "f-sender",
+              "name": "senderName",
+              "value": "Alex",
+              "type": "string"
+            },
+            {
+              "id": "f-offer",
+              "name": "offerSummary",
+              "value": "automated outbound & RevOps infrastructure built for newly funded startups scaling pipeline",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "formd-config",
+      "name": "Configure Funding ICP & Offer",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [340, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/vayneshen~sec-form-d-funding-leads/run-sync-get-dataset-items?maxTotalChargeUsd=0.50",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ daysBack: 3, excludeInvestmentFunds: true, excludeRealEstateAndFinance: true, excludeTraditionalSectors: true, excludeBusinessCombinations: true, onlyCorporations: true, deduplicateByCompanyInRun: true, minSoldUsd: $json.minSoldUsd, states: $json.targetStates, enableDomainEnrichment: true, deduplicateAcrossRuns: true, dedupKey: 'n8n-formd-radar-v1', maxResults: 30 }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "formd-fetch-apify",
+      "name": "Fetch SEC Form D Funded Startups",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 260],
+      "onError": "continueErrorOutput",
+      "notesInFlow": true,
+      "notes": "Auth: HTTP Header Auth -> Authorization: Bearer <YOUR_APIFY_TOKEN>"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.all().map((i) => i.json).filter((r) => r && r.accessionNumber && r.companyName);\nconst verified = [];\nconst stealth = [];\n\nfor (const item of raw) {\n  const dom = String(item.companyDomain || '').trim().toLowerCase().replace(/^www\\./, '');\n  const record = {\n    filingDate: item.filingDate || '',\n    cik: item.cik || '',\n    companyName: item.companyName,\n    domain: dom,\n    websiteTitle: item.websiteTitle || '',\n    websiteDescription: item.websiteDescription || '',\n    industryGroup: item.industryGroup || '',\n    amountSoldUsd: Number(item.totalAmountSoldUsd || 0),\n    totalOfferingUsd: Number(item.totalOfferingAmountUsd || 0),\n    leadExecutiveName: item.leadExecutiveName || 'Founder',\n    leadExecutiveTitle: item.leadExecutiveTitle || 'Executive',\n    city: item.issuerCity || '',\n    state: item.issuerState || '',\n    secFilingUrl: item.secFilingUrl || ''\n  };\n  if (dom) verified.push(record);\n  else stealth.push(record);\n}\n\nconst uniqueDomains = [...new Set(verified.map((v) => v.domain))];\nreturn [{\n  json: {\n    hasVerifiedDomains: uniqueDomains.length > 0,\n    verifiedCount: verified.length,\n    stealthCount: stealth.length,\n    domains: uniqueDomains,\n    verified,\n    stealth\n  }\n}];"
+      },
+      "id": "formd-split-verified",
+      "name": "Split Verified vs Stealth Startups",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 260]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-verified-domains",
+              "leftValue": "={{ $json.hasVerifiedDomains }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "formd-if-domains",
+      "name": "Any Verified Domains to Enrich?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 260]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/vayneshen~b2b-domain-contact-tech-enricher/run-sync-get-dataset-items?memory=512&maxTotalChargeUsd=0.35",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domains: $json.domains, maxSubpagesPerDomain: 3, includeDachImpressum: false, includeSummary: true }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "formd-enrich-domains",
+      "name": "Enrich Startup Websites & Tech Stack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1360, 200],
+      "onError": "continueErrorOutput",
+      "notesInFlow": true,
+      "notes": "Reuse the same Apify HTTP Header Auth credential"
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $('Split Verified vs Stealth Startups').first().json;\nconst stealth = Array.isArray(payload.stealth) ? payload.stealth : [];\nif (stealth.length === 0) return [];\nreturn stealth.map((s) => ({ json: s }));"
+      },
+      "id": "formd-unpack-stealth",
+      "name": "Unpack Stealth Startups (No Site Yet)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1360, 440]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "<YOUR_GOOGLE_SHEET_ID>",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Stealth Form D Watchlist",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Filing Date": "={{ $json.filingDate }}",
+            "Company": "={{ $json.companyName }}",
+            "Amount Sold (USD)": "={{ $json.amountSoldUsd }}",
+            "Industry": "={{ $json.industryGroup }}",
+            "Lead Executive": "={{ $json.leadExecutiveName }}",
+            "Title": "={{ $json.leadExecutiveTitle }}",
+            "State": "={{ $json.state }}",
+            "SEC Filing URL": "={{ $json.secFilingUrl }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "formd-sheets-stealth",
+      "name": "Log Stealth Watchlist (Sheets)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1580, 440]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Configure Funding ICP & Offer').first().json;\nconst priorityUsd = Number(cfg.priorityRoundUsd || 3000000);\nconst payload = $('Split Verified vs Stealth Startups').first().json;\nconst verified = Array.isArray(payload.verified) ? payload.verified : [];\n\nconst enrMap = new Map();\nfor (const item of $input.all()) {\n  const d = String(item.json?.finalDomain || item.json?.domain || item.json?.input || '').trim().toLowerCase().replace(/^www\\./, '');\n  if (d) enrMap.set(d, item.json);\n}\n\nreturn verified.map((lead) => {\n  const enr = enrMap.get(lead.domain) || {};\n  const bestEmail = String(enr.bestEmail || '').trim();\n  const needsFallback = Boolean(enr.needsBrowserFallback);\n  const techStack = Array.isArray(enr.techStackNames) ? enr.techStackNames.slice(0, 6).join(', ') : '';\n  const soldM = `$${(lead.amountSoldUsd / 1e6).toFixed(1)}M`;\n\n  let routeTier = 'archive_only';\n  if (bestEmail && lead.amountSoldUsd >= priorityUsd) {\n    routeTier = 'priority_ai_outreach';\n  } else if (needsFallback || (!bestEmail && lead.amountSoldUsd >= priorityUsd)) {\n    routeTier = 'claygent_fallback';\n  } else if (bestEmail) {\n    routeTier = 'priority_ai_outreach';\n  }\n\n  return {\n    json: {\n      ...lead,\n      soldFormatted: soldM,\n      routeTier,\n      bestEmail,\n      bestEmailRole: enr.bestEmailRole || '',\n      linkedinUrl: enr.linkedinUrl || enr.socialLinks?.linkedin || '',\n      emailProvider: enr.emailProvider || '',\n      dmarcPolicy: enr.dmarcPolicy || '',\n      techStack,\n      companySummary: lead.websiteTitle || enr.companySummary || lead.websiteDescription || '',\n      needsBrowserFallback: needsFallback,\n      senderName: cfg.senderName || 'Alex',\n      offerSummary: cfg.offerSummary || ''\n    }\n  };\n});"
+      },
+      "id": "formd-merge-enriched",
+      "name": "Merge Form D Funding with Tech & Contacts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1600, 200]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-priority",
+                    "leftValue": "={{ $json.routeTier }}",
+                    "rightValue": "priority_ai_outreach",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "AI Draft + Slack Alert"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-fallback",
+                    "leftValue": "={{ $json.routeTier }}",
+                    "rightValue": "claygent_fallback",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Claygent Fallback Queue"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-archive",
+                    "leftValue": "={{ $json.routeTier }}",
+                    "rightValue": "archive_only",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Sheets Archive"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "formd-switch-tier",
+      "name": "Route by Funding Tier & Contact Readiness",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1840, 200]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "model": "gpt-4o-mini",
+        "messages": {
+          "messageValues": [
+            {
+              "role": "system",
+              "message": "You are a sharp B2B outbound founder. Return ONLY strict JSON with keys \"subject\" (<= 7 words, no emojis, no exclamation spam) and \"body\" (3 concise plain-text sentences under 70 words congratulating them on their SEC Form D round, referencing what they build or their detected tech stack, and ending with a low-friction question). Never invent facts."
+            },
+            {
+              "role": "user",
+              "message": "={{ `Startup: ${$json.companyName} (${$json.domain})\\nRaised (SEC Form D): ${$json.soldFormatted}\\nLead Executive: ${$json.leadExecutiveName} (${$json.leadExecutiveTitle})\\nWhat They Build: ${$json.companySummary || 'N/A'}\\nDetected Tech Stack: ${$json.techStack || 'N/A'}\\nSender: ${$json.senderName}\\nOur Offer: ${$json.offerSummary}` }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.4,
+          "maxTokens": 280
+        }
+      },
+      "id": "formd-openai-draft",
+      "name": "Draft Funding Outreach (OpenAI)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [2100, 60],
+      "notesInFlow": true,
+      "notes": "Connect your OpenAI API credential"
+    },
+    {
+      "parameters": {
+        "jsCode": "const leads = $('Route by Funding Tier & Contact Readiness').all(0);\nconst aiOutputs = $input.all();\n\nreturn aiOutputs.map((aiItem, idx) => {\n  const lead = (leads[idx] && leads[idx].json) ? leads[idx].json : {};\n  const raw = String(aiItem.json?.message?.content || aiItem.json?.text || '').trim();\n  let subject = `Congrats on the ${lead.soldFormatted || ''} round, ${lead.companyName || ''}`.trim();\n  let body = `Hi ${lead.leadExecutiveName || 'team'},\\n\\nSaw ${lead.companyName}'s new ${lead.soldFormatted} SEC Form D filing. As you scale post-round, our ${lead.offerSummary || 'workflow'} can help your team move faster.\\n\\nOpen to a quick note next week?\\n${lead.senderName || 'Alex'}`;\n\n  try {\n    const cleaned = raw.replace(/^```json\\s*/i, '').replace(/^```\\s*/i, '').replace(/```$/i, '').trim();\n    const parsed = JSON.parse(cleaned);\n    if (parsed.subject) subject = String(parsed.subject).trim();\n    if (parsed.body) body = String(parsed.body).trim();\n  } catch {\n    // fallback ready\n  }\n\n  const slackMessage = [\n    `*NEW FUNDED STARTUP (${lead.soldFormatted}) — ${lead.companyName}* (${lead.domain})`,\n    `What They Build: ${lead.companySummary || 'N/A'}`,\n    `Lead Exec: ${lead.leadExecutiveName} (${lead.leadExecutiveTitle}) | State: ${lead.state}`,\n    `Contact: ${lead.bestEmail} | Tech Stack: ${lead.techStack || 'N/A'}`,\n    lead.linkedinUrl ? `LinkedIn: ${lead.linkedinUrl}` : null,\n    `SEC Form D: ${lead.secFilingUrl}`,\n    `Gmail Draft Created -> \"${subject}\"`\n  ].filter(Boolean).join('\\n');\n\n  return {\n    json: {\n      ...lead,\n      emailSubject: subject,\n      emailBody: body,\n      slackMessage\n    }\n  };\n});"
+      },
+      "id": "formd-parse-draft",
+      "name": "Parse AI Draft & Format Slack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2340, 60]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "subject": "={{ $json.emailSubject }}",
+        "emailType": "text",
+        "message": "={{ $json.emailBody }}",
+        "options": {
+          "sendTo": "={{ $json.bestEmail }}"
+        }
+      },
+      "id": "formd-gmail-draft",
+      "name": "Create Gmail Draft (Human Review)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2600, -40]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "<YOUR_SLACK_CHANNEL_ID>",
+          "mode": "id"
+        },
+        "text": "={{ $json.slackMessage }}",
+        "otherOptions": {}
+      },
+      "id": "formd-slack-alert",
+      "name": "Alert Sales Channel (Slack)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2600, 100]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "<YOUR_GOOGLE_SHEET_ID>",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Funded Startups",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Filing Date": "={{ $json.filingDate }}",
+            "Company": "={{ $json.companyName }}",
+            "Domain": "={{ $json.domain }}",
+            "Amount Sold (USD)": "={{ $json.amountSoldUsd }}",
+            "Lead Exec": "={{ $json.leadExecutiveName }}",
+            "Title": "={{ $json.leadExecutiveTitle }}",
+            "What They Build": "={{ $json.companySummary }}",
+            "Tech Stack": "={{ $json.techStack }}",
+            "Best Email": "={{ $json.bestEmail }}",
+            "LinkedIn": "={{ $json.linkedinUrl }}",
+            "SEC Filing URL": "={{ $json.secFilingUrl }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "formd-sheets-main",
+      "name": "Log Enriched Funded Startups (Sheets)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2600, 260]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "<YOUR_GOOGLE_SHEET_ID>",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Claygent Fallback Queue",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Filing Date": "={{ $json.filingDate }}",
+            "Company": "={{ $json.companyName }}",
+            "Domain": "={{ $json.domain }}",
+            "Amount Sold (USD)": "={{ $json.amountSoldUsd }}",
+            "Lead Exec": "={{ $json.leadExecutiveName }}",
+            "Needs Browser Fallback": "={{ $json.needsBrowserFallback }}",
+            "Email Provider": "={{ $json.emailProvider }}",
+            "SEC Filing URL": "={{ $json.secFilingUrl }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "formd-sheets-fallback",
+      "name": "Queue Blocked Domains for Claygent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2160, 420]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "<YOUR_OPS_SLACK_CHANNEL_ID>",
+          "mode": "id"
+        },
+        "text": "={{ ':warning: SEC Form D Startup Radar API error: ' + ($json.error?.message || $json.message || 'Check Apify token or rate limits in n8n execution log.') }}",
+        "otherOptions": {}
+      },
+      "id": "formd-slack-ops-err",
+      "name": "Alert Ops on API Error (Slack)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1120, 660]
+    }
+  ],
+  "connections": {
+    "Weekday 8:00AM Schedule": {
+      "main": [[{"node": "Configure Funding ICP & Offer", "type": "main", "index": 0}]]
+    },
+    "Configure Funding ICP & Offer": {
+      "main": [[{"node": "Fetch SEC Form D Funded Startups", "type": "main", "index": 0}]]
+    },
+    "Fetch SEC Form D Funded Startups": {
+      "main": [
+        [{"node": "Split Verified vs Stealth Startups", "type": "main", "index": 0}],
+        [{"node": "Alert Ops on API Error (Slack)", "type": "main", "index": 0}]
+      ]
+    },
+    "Split Verified vs Stealth Startups": {
+      "main": [[
+        {"node": "Any Verified Domains to Enrich?", "type": "main", "index": 0},
+        {"node": "Unpack Stealth Startups (No Site Yet)", "type": "main", "index": 0}
+      ]]
+    },
+    "Unpack Stealth Startups (No Site Yet)": {
+      "main": [[{"node": "Log Stealth Watchlist (Sheets)", "type": "main", "index": 0}]]
+    },
+    "Any Verified Domains to Enrich?": {
+      "main": [
+        [{"node": "Enrich Startup Websites & Tech Stack", "type": "main", "index": 0}],
+        []
+      ]
+    },
+    "Enrich Startup Websites & Tech Stack": {
+      "main": [
+        [{"node": "Merge Form D Funding with Tech & Contacts", "type": "main", "index": 0}],
+        [{"node": "Alert Ops on API Error (Slack)", "type": "main", "index": 0}]
+      ]
+    },
+    "Merge Form D Funding with Tech & Contacts": {
+      "main": [[{"node": "Route by Funding Tier & Contact Readiness", "type": "main", "index": 0}]]
+    },
+    "Route by Funding Tier & Contact Readiness": {
+      "main": [
+        [{"node": "Draft Funding Outreach (OpenAI)", "type": "main", "index": 0}],
+        [{"node": "Queue Blocked Domains for Claygent", "type": "main", "index": 0}],
+        [{"node": "Log Enriched Funded Startups (Sheets)", "type": "main", "index": 0}]
+      ]
+    },
+    "Draft Funding Outreach (OpenAI)": {
+      "main": [[{"node": "Parse AI Draft & Format Slack", "type": "main", "index": 0}]]
+    },
+    "Parse AI Draft & Format Slack": {
+      "main": [[
+        {"node": "Create Gmail Draft (Human Review)", "type": "main", "index": 0},
+        {"node": "Alert Sales Channel (Slack)", "type": "main", "index": 0},
+        {"node": "Log Enriched Funded Startups (Sheets)", "type": "main", "index": 0}
+      ]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

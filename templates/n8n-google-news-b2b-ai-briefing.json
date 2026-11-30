@@ -1,0 +1,511 @@
+{
+  "name": "Monitor B2B Account News in Google News (Real URLs + Delta Dedup -> Enrich Contacts -> AI Slack & Gmail Drafts)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Automated Google News B2B Account Buying-Signal Monitor\n\n### What this workflow does\nMonitors your target ABM accounts in **Google News** every weekday, automatically decodes encrypted `news.google.com/rss/articles/...` wrappers into **real publisher URLs**, classifies EN/DE buying triggers (`funding`, `acquisition`, `exec_hire`, `expansion`, `partnership`), deduplicates across daily runs (`$0` on previously seen articles), enriches triggered accounts with clean role emails & tech stacks, and routes by intent priority:\n\n- **High-Intent Triggers (`funding`, `acquisition`, `exec_hire`) + Clean Email** -> OpenAI generates a 3-sentence contextual icebreaker -> saves a **Gmail Draft** (human-in-the-loop) + alerts **Slack** + logs to **Google Sheets (`Account Buying Signals`)**.\n- **WAF-Blocked / Missing Email (`needsBrowserFallback`)** -> routes only blocked domains to **`Claygent Fallback Queue`**.\n- **Medium-Intent Triggers (`expansion`, `partnership`, `product_launch`)** -> quietly logged to **Google Sheets** without spamming Slack.\n- **Quiet Days / API Errors** -> exits cleanly at `$0` when no new news appears; routes any API failure to **`Alert Ops on API Error (Slack)`**.\n\n### Quick Setup (2 Minutes)\n1. Create ONE **HTTP Header Auth** credential (`Name: Authorization`, `Value: Bearer <YOUR_APIFY_API_TOKEN>`) using your free `$5/mo` Apify account and assign it to both Apify HTTP nodes.\n2. Connect **OpenAI**, **Gmail**, **Slack**, and **Google Sheets** credentials, and replace `<YOUR_GOOGLE_SHEET_ID>` / `<YOUR_SLACK_CHANNEL_ID>` placeholders.\n3. Edit **Configure ABM Target Accounts** to add your own account list (`Company | domain.com`).",
+        "height": 760,
+        "width": 500,
+        "color": 4
+      },
+      "id": "sticky-gnews-overview",
+      "name": "Sticky Note — Overview & Setup",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-480, -40]
+    },
+    {
+      "parameters": {
+        "content": "## 1. Schedule & ABM Account List\n\nRuns Mon–Fri at 9:00 AM. Manage your target accounts, trigger whitelist, and outreach pitch in ONE Set node.",
+        "height": 340,
+        "width": 480,
+        "color": 7
+      },
+      "id": "sticky-gnews-z1",
+      "name": "Sticky Note — ABM Config",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [60, 140]
+    },
+    {
+      "parameters": {
+        "content": "## 2. Google News Real-URL Radar & Contact Enrichment\n\nDecodes real publisher URLs, strips duplicate reprints, skips previously alerted articles (`$0` cross-run delta dedup), guards against empty days, and enriches triggered company domains with 3-bucket email hygiene & tech stacks.",
+        "height": 540,
+        "width": 1120,
+        "color": 5
+      },
+      "id": "sticky-gnews-z2",
+      "name": "Sticky Note — News Radar & Enrichment",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [580, 60]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Intent Priority Router & AI Outreach Dispatch\n\nRoutes high-intent triggers (funding, M&A, exec hire) through OpenAI to create human-reviewed Gmail Drafts + Slack alerts, sends WAF-blocked domains to Claygent, and archives medium-intent updates to Sheets.",
+        "height": 780,
+        "width": 1080,
+        "color": 3
+      },
+      "id": "sticky-gnews-z3",
+      "name": "Sticky Note — Priority Routing & AI",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1740, -60]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "gnews-trigger",
+      "name": "Weekday 9:00AM Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [120, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "gn-companies",
+              "name": "targetCompanies",
+              "value": "={{ ['Databricks | databricks.com', 'Stripe | stripe.com', 'Ramp | ramp.com', 'Celonis | celonis.com', 'Linear | linear.app', 'Vercel | vercel.com'] }}",
+              "type": "array"
+            },
+            {
+              "id": "gn-triggers",
+              "name": "triggerTypes",
+              "value": "={{ ['funding', 'acquisition', 'exec_hire', 'expansion', 'partnership', 'product_launch'] }}",
+              "type": "array"
+            },
+            {
+              "id": "gn-sender",
+              "name": "senderName",
+              "value": "Alex",
+              "type": "string"
+            },
+            {
+              "id": "gn-offer",
+              "name": "offerSummary",
+              "value": "signal-driven outbound automation that helps enterprise GTM teams react to account news within minutes",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "gnews-config",
+      "name": "Configure ABM Target Accounts",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [340, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/vayneshen~google-news-scraper-b2b-signals/run-sync-get-dataset-items?maxTotalChargeUsd=0.40",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ companies: $json.targetCompanies, maxItemsPerCompany: 3, triggerTypes: $json.triggerTypes, onlyBuyingSignals: true, deduplicateAcrossRuns: true, dedupKey: 'n8n-gnews-abm-v1', timeRange: '7d', decodeRealUrls: true, extractFullText: false }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "gnews-fetch-apify",
+      "name": "Fetch Google News Buying Signals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 260],
+      "onError": "continueErrorOutput",
+      "notesInFlow": true,
+      "notes": "Auth: HTTP Header Auth -> Authorization: Bearer <YOUR_APIFY_TOKEN>"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.all().map((i) => i.json).filter((r) => r && r.articleId && r.title);\nconst cleanDomain = (v) => String(v || '').trim().toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0].split('?')[0];\nconst highTriggers = new Set(['funding', 'acquisition', 'exec_hire']);\n\nconst byAccount = new Map();\nfor (const item of raw) {\n  const domain = cleanDomain(item.companyDomain || (Array.isArray(item.mentionedDomains) ? item.mentionedDomains[0] : ''));\n  const company = item.matchedCompany || domain || 'Account';\n  const key = domain || company.toLowerCase();\n  const trigger = String(item.primaryTrigger || 'news').toLowerCase();\n  const isHigh = highTriggers.has(trigger);\n  const existing = byAccount.get(key);\n  if (!existing || (isHigh && !existing.isHighIntent)) {\n    byAccount.set(key, {\n      company,\n      domain,\n      primaryTrigger: trigger,\n      isHighIntent: isHigh,\n      title: item.title,\n      publisher: item.source || '',\n      publishedAt: item.publishedAt || '',\n      realUrl: item.url || item.googleNewsUrl || '',\n      icebreakerSnippet: item.icebreakerSnippet || item.title\n    });\n  }\n}\n\nconst signals = [...byAccount.values()];\nconst uniqueDomains = [...new Set(signals.map((s) => s.domain).filter(Boolean))];\nreturn [{\n  json: {\n    hasSignals: uniqueDomains.length > 0,\n    signalCount: signals.length,\n    domains: uniqueDomains,\n    signals\n  }\n}];"
+      },
+      "id": "gnews-dedup-signals",
+      "name": "Deduplicate Account News & Domains",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 260]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-has-news",
+              "leftValue": "={{ $json.hasSignals }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "gnews-if-signals",
+      "name": "Any New Buying Signals Today?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 260]
+    },
+    {
+      "parameters": {},
+      "id": "gnews-noop-quiet",
+      "name": "No New Buying Signals (Stop)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1360, 420]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/vayneshen~b2b-domain-contact-tech-enricher/run-sync-get-dataset-items?memory=512&maxTotalChargeUsd=0.30",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domains: $json.domains, maxSubpagesPerDomain: 3, includeDachImpressum: true, includeSummary: true }) }}",
+        "options": {
+          "timeout": 180000
+        }
+      },
+      "id": "gnews-enrich-domains",
+      "name": "Enrich Triggered Account Domains",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1360, 200],
+      "onError": "continueErrorOutput",
+      "notesInFlow": true,
+      "notes": "Reuse the same Apify HTTP Header Auth credential"
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Configure ABM Target Accounts').first().json;\nconst payload = $('Deduplicate Account News & Domains').first().json;\nconst signals = Array.isArray(payload.signals) ? payload.signals : [];\n\nconst enrMap = new Map();\nfor (const item of $input.all()) {\n  const d = String(item.json?.finalDomain || item.json?.domain || item.json?.input || '').trim().toLowerCase().replace(/^www\\./, '');\n  if (d) enrMap.set(d, item.json);\n}\n\nreturn signals.map((sig) => {\n  const enr = sig.domain ? (enrMap.get(sig.domain) || {}) : {};\n  const bestEmail = String(enr.bestEmail || '').trim();\n  const needsFallback = Boolean(enr.needsBrowserFallback);\n  const techStack = Array.isArray(enr.techStackNames) ? enr.techStackNames.slice(0, 6).join(', ') : '';\n\n  let priorityTier = 'medium_archive';\n  if (sig.isHighIntent && bestEmail) {\n    priorityTier = 'high_intent_ai';\n  } else if (needsFallback || (sig.isHighIntent && !bestEmail)) {\n    priorityTier = 'claygent_fallback';\n  }\n\n  return {\n    json: {\n      ...sig,\n      priorityTier,\n      bestEmail,\n      bestEmailRole: enr.bestEmailRole || '',\n      linkedinUrl: enr.linkedinUrl || enr.socialLinks?.linkedin || '',\n      emailProvider: enr.emailProvider || '',\n      techStack,\n      companySummary: enr.companySummary || '',\n      needsBrowserFallback: needsFallback,\n      senderName: cfg.senderName || 'Alex',\n      offerSummary: cfg.offerSummary || ''\n    }\n  };\n});"
+      },
+      "id": "gnews-merge-enriched",
+      "name": "Merge News Signals with Contacts & Tech",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1600, 200]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "gn-cond-high",
+                    "leftValue": "={{ $json.priorityTier }}",
+                    "rightValue": "high_intent_ai",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "High-Intent -> AI Draft"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "gn-cond-fallback",
+                    "leftValue": "={{ $json.priorityTier }}",
+                    "rightValue": "claygent_fallback",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Claygent Fallback Queue"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "gn-cond-med",
+                    "leftValue": "={{ $json.priorityTier }}",
+                    "rightValue": "medium_archive",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Medium Signal Archive"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "gnews-switch-priority",
+      "name": "Route by Buying Trigger Priority",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [1840, 200]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "model": "gpt-4o-mini",
+        "messages": {
+          "messageValues": [
+            {
+              "role": "system",
+              "message": "You are a concise enterprise AE. Return ONLY strict JSON with keys \"subject\" (<= 7 words, plain text, no emojis) and \"body\" (3 concise sentences under 70 words referencing the verified news headline and tech stack, ending with a low-friction question). Never fabricate details."
+            },
+            {
+              "role": "user",
+              "message": "={{ `Account: ${$json.company} (${$json.domain})\\nTrigger: ${$json.primaryTrigger}\\nHeadline: ${$json.title} (${$json.publisher})\\nArticle URL: ${$json.realUrl}\\nDetected Tech Stack: ${$json.techStack || 'N/A'}\\nSender: ${$json.senderName}\\nOur Offer: ${$json.offerSummary}` }}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.4,
+          "maxTokens": 280
+        }
+      },
+      "id": "gnews-openai-brief",
+      "name": "Generate Account Outreach (OpenAI)",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [2100, 60],
+      "notesInFlow": true,
+      "notes": "Connect your OpenAI API credential"
+    },
+    {
+      "parameters": {
+        "jsCode": "const leads = $('Route by Buying Trigger Priority').all(0);\nconst aiOutputs = $input.all();\n\nreturn aiOutputs.map((aiItem, idx) => {\n  const lead = (leads[idx] && leads[idx].json) ? leads[idx].json : {};\n  const raw = String(aiItem.json?.message?.content || aiItem.json?.text || '').trim();\n  let subject = `Re: ${lead.company || 'your team'} news`;\n  let body = `Hi team,\\n\\nSaw the ${lead.publisher || 'recent'} piece on ${lead.title || lead.company}. Given the momentum, thought our ${lead.offerSummary || 'workflow'} might be timely.\\n\\nWorth a quick look?\\n${lead.senderName || 'Alex'}`;\n\n  try {\n    const cleaned = raw.replace(/^```json\\s*/i, '').replace(/^```\\s*/i, '').replace(/```$/i, '').trim();\n    const parsed = JSON.parse(cleaned);\n    if (parsed.subject) subject = String(parsed.subject).trim();\n    if (parsed.body) body = String(parsed.body).trim();\n  } catch {\n    // fallback ready\n  }\n\n  const slackMessage = [\n    `*HIGH-INTENT ACCOUNT NEWS [${String(lead.primaryTrigger || '').toUpperCase()}] — ${lead.company}* (${lead.domain})`,\n    `Headline: ${lead.title} (${lead.publisher || 'News'})`,\n    `Real URL: ${lead.realUrl}`,\n    `Contact: ${lead.bestEmail} | Tech Stack: ${lead.techStack || 'N/A'}`,\n    `Gmail Draft Created -> \"${subject}\"`\n  ].filter(Boolean).join('\\n');\n\n  return {\n    json: {\n      ...lead,\n      emailSubject: subject,\n      emailBody: body,\n      slackMessage\n    }\n  };\n});"
+      },
+      "id": "gnews-parse-ai",
+      "name": "Parse AI Brief & Format Slack",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2340, 60]
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "subject": "={{ $json.emailSubject }}",
+        "emailType": "text",
+        "message": "={{ $json.emailBody }}",
+        "options": {
+          "sendTo": "={{ $json.bestEmail }}"
+        }
+      },
+      "id": "gnews-gmail-draft",
+      "name": "Create Gmail Draft (Human Review)",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2600, -40]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "<YOUR_SLACK_CHANNEL_ID>",
+          "mode": "id"
+        },
+        "text": "={{ $json.slackMessage }}",
+        "otherOptions": {}
+      },
+      "id": "gnews-slack-alert",
+      "name": "Alert Account Owners (Slack)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2600, 100]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "<YOUR_GOOGLE_SHEET_ID>",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Account Buying Signals",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Published At": "={{ $json.publishedAt }}",
+            "Company": "={{ $json.company }}",
+            "Domain": "={{ $json.domain }}",
+            "Trigger": "={{ $json.primaryTrigger }}",
+            "Headline": "={{ $json.title }}",
+            "Publisher": "={{ $json.publisher }}",
+            "Real URL": "={{ $json.realUrl }}",
+            "Best Email": "={{ $json.bestEmail }}",
+            "Tech Stack": "={{ $json.techStack }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "gnews-sheets-main",
+      "name": "Log Account Signals (Sheets)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2600, 260]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "<YOUR_GOOGLE_SHEET_ID>",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Claygent Fallback Queue",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Published At": "={{ $json.publishedAt }}",
+            "Company": "={{ $json.company }}",
+            "Domain": "={{ $json.domain }}",
+            "Trigger": "={{ $json.primaryTrigger }}",
+            "Headline": "={{ $json.title }}",
+            "Needs Browser Fallback": "={{ $json.needsBrowserFallback }}",
+            "Real URL": "={{ $json.realUrl }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "gnews-sheets-fallback",
+      "name": "Queue Blocked Domains for Claygent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2160, 420]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "<YOUR_OPS_SLACK_CHANNEL_ID>",
+          "mode": "id"
+        },
+        "text": "={{ ':warning: Google News B2B Monitor API error: ' + ($json.error?.message || $json.message || 'Check Apify token or rate limits in n8n execution log.') }}",
+        "otherOptions": {}
+      },
+      "id": "gnews-slack-ops-err",
+      "name": "Alert Ops on API Error (Slack)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1120, 660]
+    }
+  ],
+  "connections": {
+    "Weekday 9:00AM Schedule": {
+      "main": [[{"node": "Configure ABM Target Accounts", "type": "main", "index": 0}]]
+    },
+    "Configure ABM Target Accounts": {
+      "main": [[{"node": "Fetch Google News Buying Signals", "type": "main", "index": 0}]]
+    },
+    "Fetch Google News Buying Signals": {
+      "main": [
+        [{"node": "Deduplicate Account News & Domains", "type": "main", "index": 0}],
+        [{"node": "Alert Ops on API Error (Slack)", "type": "main", "index": 0}]
+      ]
+    },
+    "Deduplicate Account News & Domains": {
+      "main": [[{"node": "Any New Buying Signals Today?", "type": "main", "index": 0}]]
+    },
+    "Any New Buying Signals Today?": {
+      "main": [
+        [{"node": "Enrich Triggered Account Domains", "type": "main", "index": 0}],
+        [{"node": "No New Buying Signals (Stop)", "type": "main", "index": 0}]
+      ]
+    },
+    "Enrich Triggered Account Domains": {
+      "main": [
+        [{"node": "Merge News Signals with Contacts & Tech", "type": "main", "index": 0}],
+        [{"node": "Alert Ops on API Error (Slack)", "type": "main", "index": 0}]
+      ]
+    },
+    "Merge News Signals with Contacts & Tech": {
+      "main": [[{"node": "Route by Buying Trigger Priority", "type": "main", "index": 0}]]
+    },
+    "Route by Buying Trigger Priority": {
+      "main": [
+        [{"node": "Generate Account Outreach (OpenAI)", "type": "main", "index": 0}],
+        [{"node": "Queue Blocked Domains for Claygent", "type": "main", "index": 0}],
+        [{"node": "Log Account Signals (Sheets)", "type": "main", "index": 0}]
+      ]
+    },
+    "Generate Account Outreach (OpenAI)": {
+      "main": [[{"node": "Parse AI Brief & Format Slack", "type": "main", "index": 0}]]
+    },
+    "Parse AI Brief & Format Slack": {
+      "main": [[
+        {"node": "Create Gmail Draft (Human Review)", "type": "main", "index": 0},
+        {"node": "Alert Account Owners (Slack)", "type": "main", "index": 0},
+        {"node": "Log Account Signals (Sheets)", "type": "main", "index": 0}
+      ]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
